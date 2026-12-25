@@ -1,154 +1,640 @@
 import streamlit as st
 import pandas as pd
 import plotly.express as px
+import plotly.graph_objects as go
 
-st.set_page_config(page_title="Nassau Candy | Shipping Analytics", page_icon="📦", layout="wide")
-st.title("Nassau Candy Distributor")
-st.caption("Factory-to-Customer Shipping Route Efficiency Analysis")
+# -------------------------------------------------
+# PAGE CONFIGURATION
+# -------------------------------------------------
 
-FACTORY_COORDS = {
-    "Lot's O' Nuts": (32.881893, -111.768036),
-    "Wicked Choccy's": (32.076176, -81.088371),
-    "Sugar Shack": (48.119140, -96.181150),
-    "Secret Factory": (41.446333, -90.565487),
-    "The Other Factory": (35.117500, -89.971107),
+st.set_page_config(
+    page_title="Nassau Candy | Shipping Analytics",
+    page_icon="🍫",
+    layout="wide"
+)
+
+# -------------------------------------------------
+# DATA SOURCE
+# -------------------------------------------------
+
+CSV_URL = (
+    "https://raw.githubusercontent.com/"
+    "sayeednawaz/nassau-candy-data-analyst-project/"
+    "main/Nassau%20Candy%20Distributor.csv"
+)
+
+# -------------------------------------------------
+# FACTORY MAPPING
+# -------------------------------------------------
+
+FACTORY_MAPPING = {
+    "Lot's O' Nuts": [
+        "Wonka Bar - Nutty Crunch Surprise",
+        "Wonka Bar - Fudge Mallows",
+        "Wonka Bar -Scrumdiddlyumptious"
+    ],
+
+    "Wicked Choccy's": [
+        "Wonka Bar - Milk Chocolate",
+        "Wonka Bar - Triple Dazzle Caramel"
+    ],
+
+    "Sugar Shack": [
+        "Laffy Taffy",
+        "SweeTARTS",
+        "Nerds",
+        "Fun Dip",
+        "Fizzy Lifting Drinks"
+    ],
+
+    "Secret Factory": [
+        "Everlasting Gobstopper",
+        "Lickable Wallpaper",
+        "Wonka Gum"
+    ],
+
+    "The Other Factory": [
+        "Hair Toffee",
+        "Kazookles"
+    ]
 }
-PRODUCT_FACTORY = {
-    "Wonka Bar - Nutty Crunch Surprise": "Lot's O' Nuts",
-    "Wonka Bar - Fudge Mallows": "Lot's O' Nuts",
-    "Wonka Bar -Scrumdiddlyumptious": "Lot's O' Nuts",
-    "Wonka Bar - Milk Chocolate": "Wicked Choccy's",
-    "Wonka Bar - Triple Dazzle Caramel": "Wicked Choccy's",
-    "Laffy Taffy": "Sugar Shack", "SweeTARTS": "Sugar Shack",
-    "Nerds": "Sugar Shack", "Fun Dip": "Sugar Shack",
-    "Fizzy Lifting Drinks": "Sugar Shack",
-    "Everlasting Gobstopper": "Secret Factory",
-    "Lickable Wallpaper": "Secret Factory", "Wonka Gum": "Secret Factory",
-    "Hair Toffee": "The Other Factory", "Kazookles": "The Other Factory",
+
+PRODUCT_TO_FACTORY = {
+    product: factory
+    for factory, products in FACTORY_MAPPING.items()
+    for product in products
 }
 
-REQUIRED = ["Order ID", "Order Date", "Ship Date", "Ship Mode", "State/Province", "Region", "Product Name"]
-uploaded = st.sidebar.file_uploader("Upload the Nassau Candy CSV", type=["csv"])
-st.sidebar.markdown("Required columns: " + ", ".join(REQUIRED))
-if uploaded is None:
-    st.info("Upload your cleaned CSV dataset to begin. The app does not contain or invent source records.")
-    st.markdown("### Included analysis modules")
-    st.write("Route overview · Geographic performance · Ship-mode comparison · Route drill-down · Order timelines")
-    st.stop()
+# -------------------------------------------------
+# LOAD DATA
+# -------------------------------------------------
+
+@st.cache_data(ttl=3600)
+def load_data():
+    df = pd.read_csv(CSV_URL)
+
+    df.columns = df.columns.str.strip()
+
+    required = [
+        "Order ID",
+        "Order Date",
+        "Ship Date",
+        "Ship Mode",
+        "State/Province",
+        "Region",
+        "Product Name"
+    ]
+
+    missing = [col for col in required if col not in df.columns]
+
+    if missing:
+        raise ValueError(
+            "Missing required columns: " + ", ".join(missing)
+        )
+
+    df["Order Date"] = pd.to_datetime(
+        df["Order Date"], errors="coerce"
+    )
+
+    df["Ship Date"] = pd.to_datetime(
+        df["Ship Date"], errors="coerce"
+    )
+
+    df["Lead Time"] = (
+        df["Ship Date"] - df["Order Date"]
+    ).dt.days
+
+    df["Factory"] = df["Product Name"].map(
+        PRODUCT_TO_FACTORY
+    ).fillna("Unmapped")
+
+    df["Route"] = (
+        df["Factory"].astype(str)
+        + " → "
+        + df["State/Province"].astype(str)
+    )
+
+    df["Valid Date"] = (
+        df["Order Date"].notna()
+        & df["Ship Date"].notna()
+    )
+
+    df["Valid Lead Time"] = (
+        df["Valid Date"]
+        & df["Lead Time"].ge(0)
+    )
+
+    return df
+
 
 try:
-    raw = pd.read_csv(uploaded)
+    df = load_data()
+
 except Exception as e:
-    st.error(f"Could not read CSV: {e}")
+    st.error(f"Data loading error: {e}")
     st.stop()
 
-missing = [c for c in REQUIRED if c not in raw.columns]
-if missing:
-    st.error("Missing required columns: " + ", ".join(missing))
-    st.stop()
 
-df = raw.copy()
-df["Order Date"] = pd.to_datetime(df["Order Date"], errors="coerce")
-df["Ship Date"] = pd.to_datetime(df["Ship Date"], errors="coerce")
-df["Lead Time (Days)"] = (df["Ship Date"] - df["Order Date"]).dt.days
-df["Factory"] = df["Product Name"].map(PRODUCT_FACTORY)
-df["State"] = df["State/Province"].astype(str).str.strip()
-df["Region"] = df["Region"].astype(str).str.strip()
-df["Ship Mode"] = df["Ship Mode"].astype(str).str.strip()
+# -------------------------------------------------
+# TITLE
+# -------------------------------------------------
 
-# Preserve source rows; exclude invalid dates and negative lead times only from lead-time analysis.
-valid = df[df["Lead Time (Days)"].notna() & (df["Lead Time (Days)"] >= 0)].copy()
-unmapped = int(df["Factory"].isna().sum())
-st.sidebar.metric("Rows uploaded", f"{len(df):,}")
-st.sidebar.metric("Valid lead-time rows", f"{len(valid):,}")
-threshold = st.sidebar.slider("Delay threshold (days)", 1, 60, 7)
-if valid.empty:
-    st.warning("No valid non-negative lead-time records are available.")
-    st.stop()
+st.title("🍫 NASSAU CANDY DISTRIBUTOR")
+st.subheader("Factory-to-Customer Shipping Route Efficiency Analytics")
 
-min_date = valid["Order Date"].min().date()
-max_date = valid["Order Date"].max().date()
-date_range = st.sidebar.date_input("Order date range", value=(min_date, max_date), min_value=min_date, max_value=max_date)
-regions = sorted(valid["Region"].dropna().unique().tolist())
-states = sorted(valid["State"].dropna().unique().tolist())
-modes = sorted(valid["Ship Mode"].dropna().unique().tolist())
-sel_regions = st.sidebar.multiselect("Region", regions, default=regions)
-sel_states = st.sidebar.multiselect("State", states, default=states)
-sel_modes = st.sidebar.multiselect("Ship mode", modes, default=modes)
+st.caption(
+    "Shipping Performance | Route Analysis | Factory Performance "
+    "| Geographic Insights"
+)
 
-filtered = valid.copy()
-if isinstance(date_range, (tuple, list)) and len(date_range) == 2:
-    filtered = filtered[(filtered["Order Date"].dt.date >= date_range[0]) & (filtered["Order Date"].dt.date <= date_range[1])]
-filtered = filtered[filtered["Region"].isin(sel_regions) & filtered["State"].isin(sel_states) & filtered["Ship Mode"].isin(sel_modes)]
-if filtered.empty:
-    st.warning("No rows match the selected filters.")
-    st.stop()
+st.divider()
 
-route_cols = ["Factory", "State"]
-route_df = filtered.dropna(subset=["Factory"]).groupby(route_cols, dropna=False).agg(
-    Shipments=("Order ID", "nunique"),
-    Avg_Lead_Time=("Lead Time (Days)", "mean"),
-    Lead_Time_SD=("Lead Time (Days)", "std"),
-).reset_index()
-route_df["Delay_Frequency_%"] = filtered.dropna(subset=["Factory"]).groupby(route_cols)["Lead Time (Days)"].apply(
-    lambda s: (s > threshold).mean() * 100
-).values
-route_df["Route"] = route_df["Factory"].astype(str) + " → " + route_df["State"].astype(str)
-delay_pct = (filtered["Lead Time (Days)"] > threshold).mean() * 100
 
-c1,c2,c3,c4 = st.columns(4)
-c1.metric("Valid shipments", f"{filtered['Order ID'].nunique():,}")
-c2.metric("Average lead time", f"{filtered['Lead Time (Days)'].mean():.1f} days")
-c3.metric(f"Delayed > {threshold} days", f"{delay_pct:.1f}%")
-c4.metric("Unmapped factory rows", f"{unmapped:,}")
+# -------------------------------------------------
+# SIDEBAR FILTERS
+# -------------------------------------------------
 
-tab1, tab2, tab3, tab4 = st.tabs(["Route Overview", "Geographic Performance", "Ship Mode", "Route Drill-down"])
-with tab1:
-    st.subheader("Route performance leaderboard")
-    st.caption("Routes are ranked by mean valid lead time. Consider shipment count when interpreting small routes.")
-    st.dataframe(route_df.sort_values("Avg_Lead_Time").round(2), use_container_width=True)
-    if not route_df.empty:
-        fig = px.bar(route_df.sort_values("Avg_Lead_Time"), x="Avg_Lead_Time", y="Route", orientation="h",
-                     color="Shipments", title="Average lead time by factory-to-state route",
-                     labels={"Avg_Lead_Time":"Average lead time (days)"})
+st.sidebar.title("Dashboard Filters")
+
+regions = sorted(
+    df["Region"].dropna().astype(str).unique()
+)
+
+selected_regions = st.sidebar.multiselect(
+    "Select Region",
+    regions,
+    default=regions
+)
+
+ship_modes = sorted(
+    df["Ship Mode"].dropna().astype(str).unique()
+)
+
+selected_modes = st.sidebar.multiselect(
+    "Select Ship Mode",
+    ship_modes,
+    default=ship_modes
+)
+
+factories = sorted(
+    df["Factory"].dropna().astype(str).unique()
+)
+
+selected_factories = st.sidebar.multiselect(
+    "Select Factory",
+    factories,
+    default=factories
+)
+
+states = sorted(
+    df["State/Province"].dropna().astype(str).unique()
+)
+
+selected_states = st.sidebar.multiselect(
+    "Select State",
+    states
+)
+
+min_lead = st.sidebar.number_input(
+    "Minimum Lead Time",
+    value=0
+)
+
+max_available = int(
+    df.loc[df["Valid Lead Time"], "Lead Time"].max()
+) if df["Valid Lead Time"].any() else 0
+
+max_lead = st.sidebar.number_input(
+    "Maximum Lead Time",
+    min_value=0,
+    value=max(0, max_available)
+)
+
+filtered = df[
+    df["Region"].astype(str).isin(selected_regions)
+    & df["Ship Mode"].astype(str).isin(selected_modes)
+    & df["Factory"].astype(str).isin(selected_factories)
+].copy()
+
+if selected_states:
+    filtered = filtered[
+        filtered["State/Province"].astype(str).isin(selected_states)
+    ]
+
+valid_df = filtered[
+    filtered["Valid Lead Time"]
+    & filtered["Lead Time"].between(min_lead, max_lead)
+].copy()
+
+
+# -------------------------------------------------
+# KPI CARDS
+# -------------------------------------------------
+
+total_orders = filtered["Order ID"].nunique()
+
+total_sales = (
+    pd.to_numeric(filtered["Sales"], errors="coerce").sum()
+    if "Sales" in filtered.columns else 0
+)
+
+total_profit = (
+    pd.to_numeric(filtered["Gross Profit"], errors="coerce").sum()
+    if "Gross Profit" in filtered.columns else 0
+)
+
+average_lead = (
+    valid_df["Lead Time"].mean()
+    if not valid_df.empty else 0
+)
+
+col1, col2, col3, col4, col5 = st.columns(5)
+
+col1.metric("Total Shipments", f"{total_orders:,}")
+col2.metric("Average Lead Time", f"{average_lead:.1f} Days")
+col3.metric("Total Sales", f"${total_sales:,.0f}")
+col4.metric("Gross Profit", f"${total_profit:,.0f}")
+col5.metric("Valid Orders", f"{len(valid_df):,}")
+
+st.divider()
+
+
+# -------------------------------------------------
+# NAVIGATION
+# -------------------------------------------------
+
+pages = [
+    "Shipping Overview",
+    "Route Efficiency",
+    "Geographic Analysis",
+    "Ship Mode Performance",
+    "Factory & Product Analysis",
+    "Data Validation"
+]
+
+page = st.radio(
+    "Select Dashboard Page",
+    pages,
+    horizontal=True
+)
+
+st.divider()
+
+
+# -------------------------------------------------
+# PAGE 1: SHIPPING OVERVIEW
+# -------------------------------------------------
+
+if page == "Shipping Overview":
+
+    st.header("Shipping Overview")
+
+    c1, c2 = st.columns(2)
+
+    with c1:
+        fig = px.histogram(
+            valid_df,
+            x="Lead Time",
+            nbins=30,
+            title="Shipping Lead Time Distribution",
+            labels={"Lead Time": "Lead Time (Days)"}
+        )
+
         st.plotly_chart(fig, use_container_width=True)
-with tab2:
-    geo = filtered.groupby(["State","Region"]).agg(
-        Shipments=("Order ID","nunique"), Avg_Lead_Time=("Lead Time (Days)","mean"),
-        Delay_Frequency=("Lead Time (Days)", lambda s:(s>threshold).mean()*100)
-    ).reset_index()
-    st.subheader("State and region performance")
-    st.dataframe(geo.sort_values("Avg_Lead_Time", ascending=False).round(2), use_container_width=True)
-    fig = px.bar(geo.sort_values("Avg_Lead_Time", ascending=False).head(20),
-                 x="State", y="Avg_Lead_Time", color="Shipments",
-                 title="20 states with highest average lead time",
-                 labels={"Avg_Lead_Time":"Average lead time (days)"})
-    st.plotly_chart(fig, use_container_width=True)
-with tab3:
-    mode = filtered.groupby("Ship Mode").agg(
-        Shipments=("Order ID","nunique"), Avg_Lead_Time=("Lead Time (Days)","mean"),
-        Delay_Frequency=("Lead Time (Days)",lambda s:(s>threshold).mean()*100)
-    ).reset_index()
-    st.subheader("Shipping method comparison")
-    st.dataframe(mode.round(2), use_container_width=True)
-    fig = px.bar(mode, x="Ship Mode", y="Avg_Lead_Time", color="Shipments",
-                 title="Average lead time by ship mode",
-                 labels={"Avg_Lead_Time":"Average lead time (days)"})
-    st.plotly_chart(fig, use_container_width=True)
-with tab4:
-    st.subheader("Order-level route drill-down")
-    available_routes = sorted(route_df["Route"].dropna().unique())
-    chosen = st.selectbox("Select route", available_routes) if available_routes else None
-    if chosen:
-        factory, state = chosen.split(" → ", 1)
-        detail = filtered[(filtered["Factory"] == factory) & (filtered["State"] == state)].copy()
-        show_cols = [c for c in ["Order ID","Order Date","Ship Date","Ship Mode","Customer ID","City","State/Province","Product Name","Sales","Units","Lead Time (Days)"] if c in detail.columns]
-        st.dataframe(detail[show_cols].sort_values("Order Date"), use_container_width=True)
-        st.download_button("Download selected route CSV", detail[show_cols].to_csv(index=False).encode("utf-8"),
-                           file_name="selected_route_shipments.csv", mime="text/csv")
 
-with st.expander("Data quality notes"):
-    st.write(f"Rows in source file: {len(df):,}")
-    st.write(f"Rows with missing/invalid dates or negative lead time excluded from lead-time analysis: {len(df)-len(valid):,}")
-    st.write(f"Rows without a product-to-factory match: {unmapped:,}")
-    st.write("Factory coordinates are included in the project reference data. This app does not plot customer endpoints because customer latitude/longitude fields were not listed in the supplied dataset specification.")
+    with c2:
+        region_data = (
+            filtered.groupby("Region")["Order ID"]
+            .nunique()
+            .reset_index(name="Shipments")
+        )
+
+        fig = px.bar(
+            region_data,
+            x="Region",
+            y="Shipments",
+            color="Region",
+            title="Region-wise Shipment Volume"
+        )
+
+        st.plotly_chart(fig, use_container_width=True)
+
+    st.subheader("Shipment Records")
+
+    st.dataframe(
+        filtered.head(500),
+        use_container_width=True
+    )
+
+
+# -------------------------------------------------
+# PAGE 2: ROUTE EFFICIENCY
+# -------------------------------------------------
+
+elif page == "Route Efficiency":
+
+    st.header("Route Efficiency Analysis")
+
+    route_data = (
+        valid_df.groupby("Route")
+        .agg(
+            Shipments=("Order ID", "nunique"),
+            Average_Lead_Time=("Lead Time", "mean"),
+            Minimum_Lead_Time=("Lead Time", "min"),
+            Maximum_Lead_Time=("Lead Time", "max")
+        )
+        .reset_index()
+    )
+
+    route_data = route_data.sort_values(
+        "Average_Lead_Time"
+    )
+
+    c1, c2 = st.columns(2)
+
+    with c1:
+        st.subheader("Fastest Routes")
+
+        st.dataframe(
+            route_data.head(10),
+            use_container_width=True
+        )
+
+    with c2:
+        st.subheader("Slowest Routes")
+
+        st.dataframe(
+            route_data.tail(10).sort_values(
+                "Average_Lead_Time",
+                ascending=False
+            ),
+            use_container_width=True
+        )
+
+    fig = px.bar(
+        route_data,
+        x="Route",
+        y="Average_Lead_Time",
+        color="Average_Lead_Time",
+        title="Average Shipping Lead Time by Route"
+    )
+
+    st.plotly_chart(fig, use_container_width=True)
+
+
+# -------------------------------------------------
+# PAGE 3: GEOGRAPHIC ANALYSIS
+# -------------------------------------------------
+
+elif page == "Geographic Analysis":
+
+    st.header("State-wise & Region-wise Performance")
+
+    state_data = (
+        valid_df.groupby("State/Province")
+        .agg(
+            Shipments=("Order ID", "nunique"),
+            Average_Lead_Time=("Lead Time", "mean")
+        )
+        .reset_index()
+    )
+
+    c1, c2 = st.columns(2)
+
+    with c1:
+
+        fig = px.bar(
+            state_data.sort_values(
+                "Shipments", ascending=False
+            ).head(15),
+            x="State/Province",
+            y="Shipments",
+            title="Top States by Shipment Volume"
+        )
+
+        st.plotly_chart(fig, use_container_width=True)
+
+    with c2:
+
+        fig = px.bar(
+            state_data.sort_values(
+                "Average_Lead_Time",
+                ascending=False
+            ).head(15),
+            x="State/Province",
+            y="Average_Lead_Time",
+            title="States with Highest Average Lead Time"
+        )
+
+        st.plotly_chart(fig, use_container_width=True)
+
+    st.subheader("State Performance Details")
+
+    st.dataframe(
+        state_data,
+        use_container_width=True
+    )
+
+
+# -------------------------------------------------
+# PAGE 4: SHIP MODE PERFORMANCE
+# -------------------------------------------------
+
+elif page == "Ship Mode Performance":
+
+    st.header("Shipping Method Comparison")
+
+    mode_data = (
+        valid_df.groupby("Ship Mode")
+        .agg(
+            Shipments=("Order ID", "nunique"),
+            Average_Lead_Time=("Lead Time", "mean"),
+            Minimum_Lead_Time=("Lead Time", "min"),
+            Maximum_Lead_Time=("Lead Time", "max")
+        )
+        .reset_index()
+    )
+
+    c1, c2 = st.columns(2)
+
+    with c1:
+
+        fig = px.bar(
+            mode_data,
+            x="Ship Mode",
+            y="Average_Lead_Time",
+            color="Ship Mode",
+            title="Average Lead Time by Ship Mode"
+        )
+
+        st.plotly_chart(fig, use_container_width=True)
+
+    with c2:
+
+        fig = px.pie(
+            mode_data,
+            names="Ship Mode",
+            values="Shipments",
+            title="Shipment Distribution by Ship Mode"
+        )
+
+        st.plotly_chart(fig, use_container_width=True)
+
+    st.dataframe(
+        mode_data,
+        use_container_width=True
+    )
+
+
+# -------------------------------------------------
+# PAGE 5: FACTORY & PRODUCT ANALYSIS
+# -------------------------------------------------
+
+elif page == "Factory & Product Analysis":
+
+    st.header("Factory & Product Performance")
+
+    factory_data = (
+        valid_df.groupby("Factory")
+        .agg(
+            Shipments=("Order ID", "nunique"),
+            Average_Lead_Time=("Lead Time", "mean")
+        )
+        .reset_index()
+    )
+
+    c1, c2 = st.columns(2)
+
+    with c1:
+
+        fig = px.bar(
+            factory_data,
+            x="Factory",
+            y="Shipments",
+            color="Factory",
+            title="Factory-wise Shipment Volume"
+        )
+
+        st.plotly_chart(fig, use_container_width=True)
+
+    with c2:
+
+        fig = px.bar(
+            factory_data,
+            x="Factory",
+            y="Average_Lead_Time",
+            color="Factory",
+            title="Factory-wise Average Lead Time"
+        )
+
+        st.plotly_chart(fig, use_container_width=True)
+
+    product_data = (
+        valid_df.groupby("Product Name")
+        .agg(
+            Shipments=("Order ID", "nunique"),
+            Average_Lead_Time=("Lead Time", "mean")
+        )
+        .reset_index()
+    )
+
+    st.subheader("Product Performance")
+
+    st.dataframe(
+        product_data.sort_values(
+            "Shipments", ascending=False
+        ),
+        use_container_width=True
+    )
+
+
+# -------------------------------------------------
+# PAGE 6: DATA VALIDATION
+# -------------------------------------------------
+
+elif page == "Data Validation":
+
+    st.header("Data Quality & Validation")
+
+    invalid_dates = filtered[
+        ~filtered["Valid Date"]
+    ]
+
+    negative_lead = filtered[
+        filtered["Valid Date"]
+        & (filtered["Lead Time"] < 0)
+    ]
+
+    valid_lead = filtered[
+        filtered["Valid Lead Time"]
+    ]
+
+    c1, c2, c3, c4 = st.columns(4)
+
+    c1.metric("Total Records", f"{len(filtered):,}")
+    c2.metric("Valid Records", f"{len(valid_lead):,}")
+    c3.metric("Invalid Dates", f"{len(invalid_dates):,}")
+    c4.metric("Negative Lead Times", f"{len(negative_lead):,}")
+
+    st.subheader("Data Quality Issues")
+
+    if not invalid_dates.empty:
+        st.warning("Records containing missing or invalid dates")
+
+        st.dataframe(
+            invalid_dates,
+            use_container_width=True
+        )
+
+    if not negative_lead.empty:
+        st.warning("Records with negative shipping lead time")
+
+        st.dataframe(
+            negative_lead,
+            use_container_width=True
+        )
+
+    unmapped = filtered[
+        filtered["Factory"] == "Unmapped"
+    ]
+
+    st.subheader("Unmapped Products")
+
+    st.dataframe(
+        unmapped[["Product Name"]].drop_duplicates(),
+        use_container_width=True
+    )
+
+    st.success(
+        "Data validation report generated successfully."
+    )
+
+
+# -------------------------------------------------
+# DOWNLOAD DATA
+# -------------------------------------------------
+
+st.divider()
+
+st.subheader("Download Filtered Data")
+
+csv_data = filtered.to_csv(index=False).encode("utf-8")
+
+st.download_button(
+    label="Download CSV Report",
+    data=csv_data,
+    file_name="Nassau_Candy_Analysis.csv",
+    mime="text/csv"
+)
+
+
+# -------------------------------------------------
+# FOOTER
+# -------------------------------------------------
+
+st.divider()
+
+st.caption(
+    "Nassau Candy Distributor | Shipping Route Efficiency Analytics "
+    "| Developed by Data Analyst"
+)
